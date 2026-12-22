@@ -175,4 +175,3 @@ package.json, package-lock.json, tsconfig.json, .gitignore
 
 - [`TOOL_CONTRACTS.md`](./TOOL_CONTRACTS.md) — full descriptions, schemas and examples for each tool
 - [`tests.log`](./tests.log) — real test and Inspector output
-- MCP docs: <https://modelcontextprotocol.io> · TypeScript SDK v2: <https://github.com/modelcontextprotocol/typescript-sdk> · Inspector: <https://github.com/modelcontextprotocol/inspector>
