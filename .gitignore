@@ -1,0 +1,11 @@
+# Dependencies (restored with `npm install`)
+node_modules/
+
+# Build output
+dist/
+
+# Local secrets and logs
+.env
+npm-debug.log*
+
+# Do NOT ignore tests.log: the smoke-test log is a lab deliverable.

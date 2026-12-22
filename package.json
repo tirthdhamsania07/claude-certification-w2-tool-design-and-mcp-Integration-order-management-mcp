@@ -1,0 +1,33 @@
+{
+  "name": "order-management-mcp",
+  "version": "1.0.0",
+  "description": "A small MCP server that exposes three order-management tools to AI clients.",
+  "scripts": {
+    "test": "tsx tests/smoke.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tirthdhamsania07/claude-certification-w2-tool-design-and-mcp-Integration-order-management-mcp.git"
+  },
+  "keywords": [],
+  "author": "Tirth Dhamsania",
+  "license": "MIT",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/tirthdhamsania07/claude-certification-w2-tool-design-and-mcp-Integration-order-management-mcp/issues"
+  },
+  "homepage": "https://github.com/tirthdhamsania07/claude-certification-w2-tool-design-and-mcp-Integration-order-management-mcp#readme",
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  },
+  "private": false
+}
