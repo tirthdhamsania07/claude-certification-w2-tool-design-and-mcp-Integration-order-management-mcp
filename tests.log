@@ -209,3 +209,39 @@ tools/call cancel_order {order_id: ORD-1001} (shipped, must be refused) ->
   ],
   "isError": true
 }
+
+======================================================================
+Streamable HTTP + ngrok tunnel checks (22 Dec 2026)
+Local:  npm run start:http                        -> http://127.0.0.1:3000/mcp
+Tunnel: ngrok http 3000 (agent 3.39.17)          -> https://6282-27-56-152-174.ngrok-free.app
+Server: $env:TUNNEL_HOST=6282-27-56-152-174.ngrok-free.app; npm run start:http
+======================================================================
+
+1. Local + public host guard (server started WITHOUT TUNNEL_HOST)
+   POST https://6282-27-56-152-174.ngrok-free.app/mcp -> HTTP 403
+   {"jsonrpc":"2.0","error":{"code":-32000,"message":"Invalid Host: 6282-27-56-152-174.ngrok-free.app"},"id":null}
+
+2. Optional static bearer token (local, MCP_AUTH_TOKEN=test-token-123)
+   no Authorization header        -> HTTP 401, WWW-Authenticate: Bearer realm="order-management-mcp"
+   Authorization: Bearer wrong     -> HTTP 401
+   Authorization: Bearer <token>   -> HTTP 200, tools/list includes get_order
+
+3. Public URL verified with MCP Inspector CLI (server started WITH TUNNEL_HOST, no token)
+   npx @modelcontextprotocol/inspector --cli https://6282-27-56-152-174.ngrok-free.app/mcp --transport http --method tools/list
+   -> 3 tools: get_order, list_orders_by_customer, cancel_order
+
+   tools/call get_order {order_id: 'ORD-1001'} ->
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "{\"ok\":true,\"order\":{\"order_id\":\"ORD-1001\",\"customer\":\"Rahul\",\"product\":\"Laptop\",\"quantity\":1,\"status\":\"shipped\",\"total\":55000}}"
+    }
+  ],
+  "isError": false
+}
+
+   tools/call cancel_order {order_id: ORD-1002} -> isError: false, previous_status pending, new_status cancelled
+   tools/call cancel_order {order_id: ORD-1001} -> isError: true, ORDER_NOT_CANCELLABLE (shipped)
+
+   (each Inspector CLI call is its own process/HTTP conversation; cancel ORD-1002 then ORD-1001 was verified in one server run)
