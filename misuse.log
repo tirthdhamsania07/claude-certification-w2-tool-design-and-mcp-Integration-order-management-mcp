@@ -1,0 +1,200 @@
+Order Management MCP Server - misuse test log
+Date:      2026-12-23T07:02:56.916Z
+Command:   npm run test:misuse   (tsx tests/misuse.ts)
+Transport: stdio, spawning: node --import tsx src/index.ts
+Client:    @modelcontextprotocol/client StdioClientTransport
+Contract:  every failure is isError=true + { ok:false, error:{ code, message, next_step, retryable } }
+Tools:     get_order, list_orders_by_customer, cancel_order
+
+== M01 get_order — missing required field (order_id) ==
+      input:    get_order({})
+      expected: isError=true, INVALID_INPUT, retryable=false; message names order_id; next_step explains how to call get_order
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for get_order: order_id: Invalid input: expected string, received undefined","next_step":"Call get_order again with order_id as a string in the form ORD-1234, for example ORD-1001.","retryable":false}}
+
+== M02 get_order — wrong data type (order_id is a number) ==
+      input:    get_order({"order_id":1001})
+      expected: isError=true, INVALID_INPUT; message says order_id must be a string
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for get_order: order_id: Invalid input: expected string, received number","next_step":"Call get_order again with order_id as a string in the form ORD-1234, for example ORD-1001.","retryable":false}}
+
+== M03 get_order — unexpected extra field (debug) ==
+      input:    get_order({"order_id":"ORD-1001","debug":true})
+      expected: isError=true, INVALID_INPUT; message reports the unrecognized key
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for get_order: Unrecognized key: \"debug\"","next_step":"Call get_order again with order_id as a string in the form ORD-1234, for example ORD-1001.","retryable":false}}
+
+== M04 get_order — wrong ID format ('123') ==
+      input:    get_order({"order_id":"123"})
+      expected: isError=true, INVALID_ORDER_ID, retryable=false; next_step shows the ORD-1234 format
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_ORDER_ID","message":"Order ID \"123\" is not valid.","next_step":"Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID.","retryable":false}}
+
+== M05 get_order — well-formed but unknown order (ORD-9999) ==
+      input:    get_order({"order_id":"ORD-9999"})
+      expected: isError=true, ORDER_NOT_FOUND, retryable=false; next_step suggests confirming the ID or listing by customer
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"ORDER_NOT_FOUND","message":"No order found with ID ORD-9999.","next_step":"Ask the user to confirm the order ID, or call list_orders_by_customer with the customer's name to see their orders.","retryable":false}}
+
+== M06 get_order — oversized input (10,000-character order_id) ==
+      input:    get_order({"order_id":"XXXXXXXXXXXX... (10000-character string)"})
+      expected: isError=true, INVALID_ORDER_ID; the error does not echo the whole 10,000-character input
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_ORDER_ID","message":"Order ID \"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX... (10000 chars)\" is not valid.","next_step":"Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID.","retryable":false}}
+
+== M07 list_orders_by_customer — missing required field (customer) ==
+      input:    list_orders_by_customer({})
+      expected: isError=true, INVALID_INPUT; message names customer
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: customer: Invalid input: expected string, received undefined","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+
+== M08 list_orders_by_customer — customer shorter than 2 characters ('a') ==
+      input:    list_orders_by_customer({"customer":"a"})
+      expected: isError=true, INVALID_INPUT; message names customer
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: customer: Too small: expected string to have >=2 characters","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+
+== M09 list_orders_by_customer — limit below range (0) ==
+      input:    list_orders_by_customer({"customer":"Rahul","limit":0})
+      expected: isError=true, INVALID_INPUT; message names limit
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: limit: Too small: expected number to be >=1","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+
+== M10 list_orders_by_customer — limit of the wrong type ("2") ==
+      input:    list_orders_by_customer({"customer":"Rahul","limit":"2"})
+      expected: isError=true, INVALID_INPUT; message names limit
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: limit: Invalid input: expected number, received string","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+
+== M11 list_orders_by_customer — unexpected extra field (status) ==
+      input:    list_orders_by_customer({"customer":"Rahul","status":"pending"})
+      expected: isError=true, INVALID_INPUT; message reports the unrecognized key
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: Unrecognized key: \"status\"","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+
+== M12 list_orders_by_customer — whitespace-only customer ('   ') ==
+      input:    list_orders_by_customer({"customer":"   "})
+      expected: isError=true, INVALID_CUSTOMER, retryable=false; next_step asks for the customer's name
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_CUSTOMER","message":"Customer name \"   \" is too short to search with.","next_step":"Ask the user for the customer's name (at least 2 characters) and call list_orders_by_customer again.","retryable":false}}
+
+== M13 cancel_order — missing required field (order_id) ==
+      input:    cancel_order({})
+      expected: isError=true, INVALID_INPUT; message names order_id
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for cancel_order: order_id: Invalid input: expected string, received undefined","next_step":"Call cancel_order again with order_id as a string in the form ORD-1234 (for example ORD-1002) and an optional idempotency_key string of 1-200 characters.","retryable":false}}
+
+== M14 cancel_order — wrong data type (order_id is a number) ==
+      input:    cancel_order({"order_id":1002})
+      expected: isError=true, INVALID_INPUT; message says order_id must be a string
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for cancel_order: order_id: Invalid input: expected string, received number","next_step":"Call cancel_order again with order_id as a string in the form ORD-1234 (for example ORD-1002) and an optional idempotency_key string of 1-200 characters.","retryable":false}}
+
+== M15 cancel_order — unexpected extra field (new_status) ==
+      input:    cancel_order({"order_id":"ORD-1006","new_status":"cancelled"})
+      expected: isError=true, INVALID_INPUT; message reports the unrecognized key
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for cancel_order: Unrecognized key: \"new_status\"","next_step":"Call cancel_order again with order_id as a string in the form ORD-1234 (for example ORD-1002) and an optional idempotency_key string of 1-200 characters.","retryable":false}}
+
+== M16 cancel_order — wrong ID format ('123') ==
+      input:    cancel_order({"order_id":"123"})
+      expected: isError=true, INVALID_ORDER_ID, retryable=false
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_ORDER_ID","message":"Order ID \"123\" is not valid.","next_step":"Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID.","retryable":false}}
+
+== M17 cancel_order — well-formed but unknown order (ORD-9999) ==
+      input:    cancel_order({"order_id":"ORD-9999"})
+      expected: isError=true, ORDER_NOT_FOUND, retryable=false
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"ORDER_NOT_FOUND","message":"No order found with ID ORD-9999.","next_step":"Ask the user to confirm the order ID, or call list_orders_by_customer with the customer's name to see their orders.","retryable":false}}
+
+== M18 cancel_order — order already shipped (ORD-1001) ==
+      input:    cancel_order({"order_id":"ORD-1001"})
+      expected: isError=true, ORDER_NOT_CANCELLABLE, retryable=false, current_status=shipped, cancellable_statuses=[pending, processing]; order stays shipped
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1001 is shipped and can no longer be cancelled. No change was made.","next_step":"Do not retry this cancellation. Tell the user the order is already shipped and only pending or processing orders can be cancelled.","retryable":false,"current_status":"shipped","cancellable_statuses":["pending","processing"]}}
+      verify: get_order({"order_id":"ORD-1001"}) -> status=shipped
+
+== M19 cancel_order — order already delivered (ORD-1003) ==
+      input:    cancel_order({"order_id":"ORD-1003"})
+      expected: isError=true, ORDER_NOT_CANCELLABLE, retryable=false, current_status=delivered; order stays delivered
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1003 is delivered and can no longer be cancelled. No change was made.","next_step":"Do not retry this cancellation. Tell the user the order is already delivered and only pending or processing orders can be cancelled.","retryable":false,"current_status":"delivered","cancellable_statuses":["pending","processing"]}}
+      verify: get_order({"order_id":"ORD-1003"}) -> status=delivered
+
+== M20 cancel_order — order already cancelled (ORD-1008) ==
+      input:    cancel_order({"order_id":"ORD-1008"})
+      expected: isError=true, ORDER_NOT_CANCELLABLE, retryable=false, current_status=cancelled; message says already cancelled
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1008 is already cancelled. No change was made.","next_step":"Do not retry; tell the user the order is already cancelled.","retryable":false,"current_status":"cancelled","cancellable_statuses":["pending","processing"]}}
+      verify: get_order({"order_id":"ORD-1008"}) -> status=cancelled
+
+== M21 cancel_order — valid cancellation with idempotency_key (ORD-1002, key misuse-cancel-1002) ==
+      input:    cancel_order({"order_id":"ORD-1002","idempotency_key":"misuse-cancel-1002"})
+      expected: isError=false, ok=true, previous_status=pending, new_status=cancelled, no idempotent_replay on first call
+PASS
+      isError:  false
+      returned: {"ok":true,"order_id":"ORD-1002","previous_status":"pending","new_status":"cancelled","order":{"order_id":"ORD-1002","customer":"Amit","product":"Mobile","quantity":1,"status":"cancelled","total":18000}}
+      verify: get_order({"order_id":"ORD-1002"}) -> status=cancelled
+
+== M22 cancel_order — duplicate request: same order + same idempotency_key again ==
+      input:    cancel_order({"order_id":"ORD-1002","idempotency_key":"misuse-cancel-1002"})
+      expected: isError=false, ok=true, same original success replayed (previous_status=pending, new_status=cancelled), idempotent_replay=true, no second change
+PASS
+      isError:  false
+      returned: {"ok":true,"order_id":"ORD-1002","previous_status":"pending","new_status":"cancelled","order":{"order_id":"ORD-1002","customer":"Amit","product":"Mobile","quantity":1,"status":"cancelled","total":18000},"idempotent_replay":true}
+      verify: get_order({"order_id":"ORD-1002"}) -> status=cancelled
+
+== M23 cancel_order — same idempotency_key reused for a different order (ORD-1004) ==
+      input:    cancel_order({"order_id":"ORD-1004","idempotency_key":"misuse-cancel-1002"})
+      expected: isError=true, IDEMPOTENCY_KEY_CONFLICT, retryable=false; ORD-1004 is left processing
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"IDEMPOTENCY_KEY_CONFLICT","message":"Idempotency key \"misuse-cancel-1002\" was already used to cancel order ORD-1002; it cannot be reused for ORD-1004. No change was made.","next_step":"Use the same order_id (ORD-1002) with this key to retrieve the original result, or use a new idempotency_key to cancel ORD-1004.","retryable":false}}
+      verify: get_order({"order_id":"ORD-1004"}) -> status=processing
+
+== M24 cancel_order — whitespace-only idempotency_key ('   ') ==
+      input:    cancel_order({"order_id":"ORD-1006","idempotency_key":"   "})
+      expected: isError=true, INVALID_INPUT; ORD-1006 is left shipped
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"idempotency_key must be 1-200 non-whitespace characters; received an empty value.","next_step":"Pass a non-empty idempotency_key of at most 200 characters, or omit idempotency_key to cancel without idempotency protection.","retryable":false}}
+      verify: get_order({"order_id":"ORD-1006"}) -> status=shipped
+
+== M25 cancel_order — empty idempotency_key ('') ==
+      input:    cancel_order({"order_id":"ORD-1006","idempotency_key":""})
+      expected: isError=true, INVALID_INPUT; ORD-1006 is left shipped
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for cancel_order: idempotency_key: Too small: expected string to have >=1 characters","next_step":"Call cancel_order again with order_id as a string in the form ORD-1234 (for example ORD-1002) and an optional idempotency_key string of 1-200 characters.","retryable":false}}
+      verify: get_order({"order_id":"ORD-1006"}) -> status=shipped
+
+== M26 cancel_order — already cancelled order with a new idempotency_key (ORD-1002) ==
+      input:    cancel_order({"order_id":"ORD-1002","idempotency_key":"misuse-cancel-1002-new"})
+      expected: isError=true, ORDER_NOT_CANCELLABLE, retryable=false, current_status=cancelled; only the original key replays
+PASS
+      isError:  true
+      returned: {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1002 is already cancelled. No change was made.","next_step":"Do not retry; tell the user the order is already cancelled.","retryable":false,"current_status":"cancelled","cancellable_statuses":["pending","processing"]}}
+      verify: get_order({"order_id":"ORD-1002"}) -> status=cancelled
+
+RESULT 26/26 misuse cases passed, 0 failed

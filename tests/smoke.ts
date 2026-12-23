@@ -84,7 +84,7 @@ async function callTool(toolName: string, args: Record<string, unknown>): Promis
     try {
       payload = JSON.parse(rawText);
     } catch {
-      // Schema rejections arrive as plain text, e.g. "Input validation error: ..."
+      // Every tool failure should be JSON; keep the raw text if it ever is not.
     }
   }
   const isError = result.isError === true;
@@ -97,12 +97,20 @@ function assertError(
   expected: { code: string; currentStatus?: string; cancellableStatuses?: readonly string[] },
 ): void {
   assert.equal(outcome.isError, true, "expected isError=true");
+  assert.equal(typeof outcome.payload, "object", "expected a JSON error envelope");
   assert.equal(outcome.payload.ok, false, "expected ok=false");
   assert.equal(outcome.payload.error.code, expected.code);
   assert.equal(typeof outcome.payload.error.message, "string");
-  assert.equal(typeof outcome.payload.error.suggested_action, "string");
-  assert.ok(outcome.payload.error.suggested_action.length > 0, "suggested_action must not be empty");
-  assert.equal(outcome.payload.error.retriable, false);
+  assert.ok(outcome.payload.error.message.length > 0, "message must not be empty");
+  assert.equal(typeof outcome.payload.error.next_step, "string");
+  assert.ok(outcome.payload.error.next_step.length > 0, "next_step must not be empty");
+  assert.equal(outcome.payload.error.retryable, false);
+  assert.equal("retriable" in outcome.payload.error, false, "old field 'retriable' must not be present");
+  assert.equal(
+    "suggested_action" in outcome.payload.error,
+    false,
+    "old field 'suggested_action' must not be present",
+  );
   if (expected.currentStatus !== undefined) {
     assert.equal(outcome.payload.error.current_status, expected.currentStatus);
   }
@@ -111,8 +119,10 @@ function assertError(
   }
 }
 
-function isSchemaRejection(outcome: Outcome): boolean {
-  return outcome.isError && /validation error/i.test(outcome.rawText);
+/** Schema/argument rejections must now be structured JSON with code INVALID_INPUT, not plain text. */
+function assertInvalidInput(outcome: Outcome): void {
+  assertError(outcome, { code: "INVALID_INPUT" });
+  assert.match(outcome.payload.error.message, /Invalid arguments for|idempotency_key|customer|limit|order_id/);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -140,7 +150,7 @@ test("T01 server exposes exactly get_order, list_orders_by_customer and cancel_o
   lastExchange = `tools/list -> ${summary}`;
 });
 
-test("T02 schemas: strict objects, customer >= 2 chars, bounded limit 1-50, cancel_order takes only order_id", async () => {
+test("T02 schemas: strict objects, customer >= 2 chars, bounded limit 1-50, cancel_order takes order_id and optional idempotency_key", async () => {
   const { tools } = await client.listTools();
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const getSchema = JSON.stringify(byName.get("get_order")?.inputSchema);
@@ -154,6 +164,7 @@ test("T02 schemas: strict objects, customer >= 2 chars, bounded limit 1-50, canc
     "list_orders_by_customer.limit should be bounded 1..50",
   );
   assert.ok(cancelSchema.includes('"order_id"'), "cancel_order should take order_id");
+  assert.ok(cancelSchema.includes('"idempotency_key"'), "cancel_order should take optional idempotency_key");
   assert.ok(!cancelSchema.includes("new_status"), "cancel_order should not take a status parameter");
   for (const [name, schema] of [
     ["get_order", getSchema],
@@ -196,31 +207,31 @@ test("G02 lowercase and surrounding spaces are normalised (' ord-1005 ')", async
   assert.equal(outcome.payload.order.order_id, "ORD-1005");
 });
 
-test("G03 unknown order ORD-9999 returns ORDER_NOT_FOUND with a suggested action", async () => {
+test("G03 unknown order ORD-9999 returns ORDER_NOT_FOUND with a next step", async () => {
   const outcome = await callTool("get_order", { order_id: "ORD-9999" });
   assertError(outcome, { code: "ORDER_NOT_FOUND" });
-  assert.match(outcome.payload.error.suggested_action, /list_orders_by_customer/);
+  assert.match(outcome.payload.error.next_step, /list_orders_by_customer/);
 });
 
 test("G04 malformed order ID '123' returns INVALID_ORDER_ID", async () => {
   const outcome = await callTool("get_order", { order_id: "123" });
   assertError(outcome, { code: "INVALID_ORDER_ID" });
-  assert.match(outcome.payload.error.suggested_action, /list_orders_by_customer/);
+  assert.match(outcome.payload.error.next_step, /list_orders_by_customer/);
 });
 
-test("G05 missing order_id is rejected by schema validation before the handler runs", async () => {
+test("G05 missing order_id returns structured INVALID_INPUT (not plain-text validation)", async () => {
   const outcome = await callTool("get_order", {});
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
 });
 
-test("G06 order_id of the wrong type (number 1001) is rejected by schema validation", async () => {
+test("G06 order_id of the wrong type (number 1001) returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("get_order", { order_id: 1001 });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
 });
 
-test("G07 unexpected extra field is rejected (strict input schema)", async () => {
+test("G07 unexpected extra field returns structured INVALID_INPUT (strict input schema)", async () => {
   const outcome = await callTool("get_order", { order_id: "ORD-1001", debug: true });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -298,41 +309,48 @@ test("L06 whitespace-only customer ('   ') passes the length check but returns I
   assertError(outcome, { code: "INVALID_CUSTOMER" });
 });
 
-test("L07 customer 'a' (shorter than 2 characters) is rejected by schema validation", async () => {
+test("L07 customer 'a' (shorter than 2 characters) returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("list_orders_by_customer", { customer: "a" });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /customer/);
 });
 
-test("L08 missing customer is rejected by schema validation", async () => {
+test("L08 missing customer returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("list_orders_by_customer", {});
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /customer/);
 });
 
-test("L09 customer of the wrong type (number 123) is rejected by schema validation", async () => {
+test("L09 customer of the wrong type (number 123) returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("list_orders_by_customer", { customer: 123 });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /customer/);
 });
 
-test("L10 limit=0 is rejected by schema validation", async () => {
+test("L10 limit=0 returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("list_orders_by_customer", { customer: "Rahul", limit: 0 });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /limit/);
 });
 
-test("L11 limit=51 is rejected by schema validation", async () => {
+test("L11 limit=51 returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("list_orders_by_customer", { customer: "Rahul", limit: 51 });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /limit/);
 });
 
-test("L12 non-integer (2.5) and wrong-type ('2') limits are rejected by schema validation", async () => {
+test("L12 non-integer (2.5) and wrong-type ('2') limits return structured INVALID_INPUT", async () => {
   const nonInteger = await callTool("list_orders_by_customer", { customer: "Rahul", limit: 2.5 });
-  assert.equal(isSchemaRejection(nonInteger), true);
+  assertInvalidInput(nonInteger);
   const wrongType = await callTool("list_orders_by_customer", { customer: "Rahul", limit: "2" });
-  assert.equal(isSchemaRejection(wrongType), true);
+  assertInvalidInput(wrongType);
+  lastExchange = `non-integer limit -> ${nonInteger.rawText}\n      wrong-type limit -> ${wrongType.rawText}`;
 });
 
-test("L13 unknown extra field (status) is rejected (strict input schema)", async () => {
+test("L13 unknown extra field (status) returns structured INVALID_INPUT (strict input schema)", async () => {
   const outcome = await callTool("list_orders_by_customer", { customer: "Rahul", status: "pending" });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /Unrecognized key/);
 });
 
 /* -------------------------------------------------------------------------- */
@@ -427,19 +445,79 @@ test("K11 malformed order ID '123' returns INVALID_ORDER_ID", async () => {
   assertError(outcome, { code: "INVALID_ORDER_ID" });
 });
 
-test("K12 missing order_id is rejected by schema validation", async () => {
+test("K12 missing order_id returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("cancel_order", {});
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /order_id/);
 });
 
-test("K13 order_id of the wrong type (number 1006) is rejected by schema validation", async () => {
+test("K13 order_id of the wrong type (number 1006) returns structured INVALID_INPUT", async () => {
   const outcome = await callTool("cancel_order", { order_id: 1006 });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /order_id/);
 });
 
-test("K14 an unexpected field (the old new_status parameter) is rejected (strict input schema)", async () => {
+test("K14 an unexpected field (the old new_status parameter) returns structured INVALID_INPUT (strict input schema)", async () => {
   const outcome = await callTool("cancel_order", { order_id: "ORD-1006", new_status: "cancelled" });
-  assert.equal(isSchemaRejection(outcome), true);
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /Unrecognized key/);
+});
+
+test("K15 cancel_order with idempotency_key cancels ORD-1007 once (pending -> cancelled)", async () => {
+  const outcome = await callTool("cancel_order", {
+    order_id: "ORD-1007",
+    idempotency_key: "smoke-cancel-1007",
+  });
+  assert.equal(outcome.isError, false);
+  assert.equal(outcome.payload.ok, true);
+  assert.equal(outcome.payload.previous_status, "pending");
+  assert.equal(outcome.payload.new_status, "cancelled");
+  assert.equal(outcome.payload.idempotent_replay, undefined);
+});
+
+test("K16 repeating cancel_order with the same key replays the original result (idempotent_replay: true)", async () => {
+  const outcome = await callTool("cancel_order", {
+    order_id: "ORD-1007",
+    idempotency_key: "smoke-cancel-1007",
+  });
+  assert.equal(outcome.isError, false);
+  assert.equal(outcome.payload.ok, true);
+  assert.equal(outcome.payload.order_id, "ORD-1007");
+  assert.equal(outcome.payload.previous_status, "pending");
+  assert.equal(outcome.payload.new_status, "cancelled");
+  assert.equal(outcome.payload.idempotent_replay, true);
+  const reread = await callTool("get_order", { order_id: "ORD-1007" });
+  assert.equal(reread.payload.order.status, "cancelled");
+});
+
+test("K17 reusing the same idempotency_key for a different order returns IDEMPOTENCY_KEY_CONFLICT", async () => {
+  const outcome = await callTool("cancel_order", {
+    order_id: "ORD-1006",
+    idempotency_key: "smoke-cancel-1007",
+  });
+  assertError(outcome, { code: "IDEMPOTENCY_KEY_CONFLICT" });
+  const reread = await callTool("get_order", { order_id: "ORD-1006" });
+  assert.equal(reread.payload.order.status, "shipped");
+});
+
+test("K18 whitespace-only idempotency_key returns structured INVALID_INPUT and changes nothing", async () => {
+  const outcome = await callTool("cancel_order", { order_id: "ORD-1006", idempotency_key: "   " });
+  assertInvalidInput(outcome);
+  assert.match(outcome.payload.error.message, /idempotency_key/);
+  const reread = await callTool("get_order", { order_id: "ORD-1006" });
+  assert.equal(reread.payload.order.status, "shipped");
+});
+
+test("K19 a new idempotency_key for an already cancelled order returns ORDER_NOT_CANCELLABLE", async () => {
+  const outcome = await callTool("cancel_order", {
+    order_id: "ORD-1007",
+    idempotency_key: "smoke-cancel-1007-other",
+  });
+  assertError(outcome, {
+    code: "ORDER_NOT_CANCELLABLE",
+    currentStatus: "cancelled",
+    cancellableStatuses: ["pending", "processing"],
+  });
 });
 
 /* -------------------------------------------------------------------------- */

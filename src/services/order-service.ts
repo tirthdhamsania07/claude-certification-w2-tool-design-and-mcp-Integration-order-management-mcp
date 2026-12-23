@@ -2,10 +2,12 @@ import { orders } from "../data/orders.js";
 import {
   CANCELLABLE_STATUSES,
   CUSTOMER_MIN_LENGTH,
+  IDEMPOTENCY_KEY_MAX_LENGTH,
   LIMIT_DEFAULT,
   LIMIT_MAX,
   LIMIT_MIN,
   ORDER_ID_PATTERN,
+  type CancellableStatus,
   type ErrorCode,
   type Order,
   type OrderStatus,
@@ -20,10 +22,13 @@ import {
 function fail(
   code: ErrorCode,
   message: string,
-  suggested_action: string,
-  extra?: { current_status: OrderStatus; cancellable_statuses: readonly typeof CANCELLABLE_STATUSES[number][] },
+  next_step: string,
+  extra?: {
+    current_status: OrderStatus;
+    cancellable_statuses: readonly CancellableStatus[];
+  },
 ): { ok: false; error: ToolError } {
-  const error: ToolError = { code, retriable: false, message, suggested_action };
+  const error: ToolError = { code, message, next_step, retryable: false };
   if (extra !== undefined) {
     error.current_status = extra.current_status;
     error.cancellable_statuses = extra.cancellable_statuses;
@@ -46,10 +51,18 @@ function copy(order: Order): Order {
   return { ...order };
 }
 
+/**
+ * Shorten values echoed back in error messages so an oversized input cannot
+ * turn into an oversized response (or clutter the model's context).
+ */
+function preview(value: string, max = 40): string {
+  return value.length <= max ? value : `${value.slice(0, max)}... (${value.length} chars)`;
+}
+
 function invalidOrderId(raw: string): { ok: false; error: ToolError } {
   return fail(
     "INVALID_ORDER_ID",
-    `Order ID "${raw}" is not valid.`,
+    `Order ID ${JSON.stringify(preview(raw))} is not valid.`,
     "Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID.",
   );
 }
@@ -99,12 +112,18 @@ export interface ListOrdersByCustomerInput {
  */
 export function listOrdersByCustomer(
   input: ListOrdersByCustomerInput,
-): ToolResult<{ customer: string; orders: Order[]; count: number; total_matching: number; truncated: boolean }> {
+): ToolResult<{
+  customer: string;
+  orders: Order[];
+  count: number;
+  total_matching: number;
+  truncated: boolean;
+}> {
   const query = normaliseCustomer(typeof input.customer === "string" ? input.customer : "");
   if (query.replace(/\s+/g, "").length < CUSTOMER_MIN_LENGTH) {
     return fail(
       "INVALID_CUSTOMER",
-      `Customer name "${String(input.customer ?? "")}" is too short to search with.`,
+      `Customer name ${JSON.stringify(preview(String(input.customer ?? "")))} is too short to search with.`,
       `Ask the user for the customer's name (at least ${CUSTOMER_MIN_LENGTH} characters) and call list_orders_by_customer again.`,
     );
   }
@@ -133,21 +152,92 @@ export function listOrdersByCustomer(
   };
 }
 
+export interface CancelOrderResult {
+  order_id: string;
+  previous_status: OrderStatus;
+  new_status: "cancelled";
+  order: Order;
+  /** Present only when this call replayed the result stored for an idempotency_key. */
+  idempotent_replay?: boolean;
+}
+
+type StoredCancelResult = { ok: true } & Omit<CancelOrderResult, "idempotent_replay">;
+
+interface StoredCancellation {
+  order_id: string;
+  result: StoredCancelResult;
+}
+
+/**
+ * Results of successful cancellations that were made with an idempotency key.
+ * Lives in memory next to the orders, so a restart clears both.
+ *
+ * Only successes are stored: a rejected attempt (shipped order, unknown ID,
+ * invalid key) changed nothing, so repeating it can never cause a duplicate
+ * cancellation and the call is simply evaluated again.
+ */
+const completedCancellations = new Map<string, StoredCancellation>();
+
 /**
  * Cancel an order. Only orders in a cancellable status (pending or processing)
  * can be cancelled; the change is kept in memory for the life of the process.
+ *
+ * Idempotency: when `idempotencyKey` is supplied, the first successful result
+ * is stored under that key. Sending the same order with the same key again
+ * returns the stored result with `idempotent_replay: true` and changes nothing.
+ * Reusing the key for a different order is refused with IDEMPOTENCY_KEY_CONFLICT.
  */
 export function cancelOrder(
   rawOrderId: string,
-): ToolResult<{
-  order_id: string;
-  previous_status: Order["status"];
-  new_status: "cancelled";
-  order: Order;
-}> {
+  idempotencyKey?: string,
+): ToolResult<CancelOrderResult> {
   const orderId = normaliseOrderId(rawOrderId);
   if (!ORDER_ID_PATTERN.test(orderId)) {
     return invalidOrderId(rawOrderId);
+  }
+
+  // Validate and normalise the optional idempotency key before touching state.
+  let key: string | undefined;
+  if (idempotencyKey !== undefined) {
+    if (typeof idempotencyKey !== "string") {
+      return fail(
+        "INVALID_INPUT",
+        "idempotency_key must be a string.",
+        `Pass a non-empty idempotency_key of at most ${IDEMPOTENCY_KEY_MAX_LENGTH} characters, or omit it.`,
+      );
+    }
+    key = idempotencyKey.trim();
+    if (key.length === 0 || key.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
+      const received =
+        key.length === 0 ? "an empty value" : `${key.length} characters`;
+      return fail(
+        "INVALID_INPUT",
+        `idempotency_key must be ${1}-${IDEMPOTENCY_KEY_MAX_LENGTH} non-whitespace characters; received ${received}.`,
+        `Pass a non-empty idempotency_key of at most ${IDEMPOTENCY_KEY_MAX_LENGTH} characters, or omit idempotency_key to cancel without idempotency protection.`,
+      );
+    }
+  }
+
+  // A known key either replays the original success or is refused as a conflict.
+  if (key !== undefined) {
+    const previous = completedCancellations.get(key);
+    if (previous !== undefined) {
+      if (previous.order_id !== orderId) {
+        return fail(
+          "IDEMPOTENCY_KEY_CONFLICT",
+          `Idempotency key ${JSON.stringify(preview(key))} was already used to cancel order ${previous.order_id}; it cannot be reused for ${orderId}. No change was made.`,
+          `Use the same order_id (${previous.order_id}) with this key to retrieve the original result, or use a new idempotency_key to cancel ${orderId}.`,
+        );
+      }
+      return {
+        ok: true,
+        order_id: previous.result.order_id,
+        previous_status: previous.result.previous_status,
+        new_status: previous.result.new_status,
+        order: copy(previous.result.order),
+        idempotent_replay: true,
+      };
+    }
   }
 
   const order = orders.find((candidate) => candidate.order_id === orderId);
@@ -161,11 +251,11 @@ export function cancelOrder(
       order.status === "cancelled"
         ? `Order ${orderId} is already cancelled. No change was made.`
         : `Order ${orderId} is ${order.status} and can no longer be cancelled. No change was made.`;
-    const suggested_action =
+    const next_step =
       order.status === "cancelled"
         ? "Do not retry; tell the user the order is already cancelled."
         : `Do not retry this cancellation. Tell the user the order is already ${order.status} and only ${CANCELLABLE_STATUSES.join(" or ")} orders can be cancelled.`;
-    return fail("ORDER_NOT_CANCELLABLE", message, suggested_action, {
+    return fail("ORDER_NOT_CANCELLABLE", message, next_step, {
       current_status: order.status,
       cancellable_statuses: CANCELLABLE_STATUSES,
     });
@@ -174,11 +264,27 @@ export function cancelOrder(
   const previousStatus = order.status;
   order.status = "cancelled";
 
-  return {
+  const result: { ok: true } & CancelOrderResult = {
     ok: true,
     order_id: orderId,
     previous_status: previousStatus,
     new_status: "cancelled",
     order: copy(order),
   };
+
+  if (key !== undefined) {
+    completedCancellations.set(key, {
+      order_id: orderId,
+      // Store our own snapshot so mutating the returned object cannot change it.
+      result: {
+        ok: true,
+        order_id: result.order_id,
+        previous_status: result.previous_status,
+        new_status: result.new_status,
+        order: copy(result.order),
+      },
+    });
+  }
+
+  return result;
 }

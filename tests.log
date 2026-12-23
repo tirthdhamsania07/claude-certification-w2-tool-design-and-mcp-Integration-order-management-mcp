@@ -1,20 +1,21 @@
 
-> order-management-mcp@1.0.0 test
+> order-management-mcp@1.1.0 test
 > tsx tests/smoke.ts
 
 Order Management MCP Server - smoke test log
-Date:    2026-12-22T09:36:14.614Z
+Date:    2026-12-23T07:03:05.944Z
 Command: npm test   (tsx tests/smoke.ts)
 Transport: stdio, spawning: node --import tsx src/index.ts
 Client:  @modelcontextprotocol/client StdioClientTransport
 Tools:   get_order, list_orders_by_customer, cancel_order
 
 == 1. Tool discovery (tools/list) ==
+[order-management-mcp] running on stdio - waiting for a client
 PASS  T01 server exposes exactly get_order, list_orders_by_customer and cancel_order, each with a description and input schema
-      tools/list -> get_order (731 chars), list_orders_by_customer (1101 chars), cancel_order (1057 chars)
-PASS  T02 schemas: strict objects, customer >= 2 chars, bounded limit 1-50, cancel_order takes only order_id
+      tools/list -> get_order (820 chars), list_orders_by_customer (1071 chars), cancel_order (1447 chars)
+PASS  T02 schemas: strict objects, customer >= 2 chars, bounded limit 1-50, cancel_order takes order_id and optional idempotency_key
       list_orders_by_customer.inputSchema -> {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"customer":{"type":"string","minLength":2,"description":"Customer name or part of it, at least 2 characters, for example Rahul or Ra. Matching ignores case and surrounding spaces."},"limit":{"default":10,"description":"Maximum number of orders to return, a whole number from 1 to 50. Defaults to 10.","type":"integer","minimum":1,"maximum":50}},"required":["customer"],"additionalProperties":false}
-      cancel_order.inputSchema -> {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"order_id":{"type":"string","description":"Order ID of the order to cancel, in the form ORD-1234, for example ORD-1002."}},"required":["order_id"],"additionalProperties":false}
+      cancel_order.inputSchema -> {"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"order_id":{"type":"string","description":"Order ID of the order to cancel, in the form ORD-1234, for example ORD-1002."},"idempotency_key":{"description":"Optional key for safe retries (1-200 characters, not only whitespace). Repeating the same order_id with the same key returns the original result without cancelling twice.","type":"string","minLength":1,"maxLength":200}},"required":["order_id"],"additionalProperties":false}
 
 == 2. get_order ==
 PASS  G01 existing order ORD-1001 returns full order details
@@ -23,21 +24,21 @@ PASS  G01 existing order ORD-1001 returns full order details
 PASS  G02 lowercase and surrounding spaces are normalised (' ord-1005 ')
       get_order({"order_id":" ord-1005 "})
       -> isError=false {"ok":true,"order":{"order_id":"ORD-1005","customer":"Raj","product":"Keyboard","quantity":1,"status":"pending","total":2500}}
-PASS  G03 unknown order ORD-9999 returns ORDER_NOT_FOUND with a suggested action
+PASS  G03 unknown order ORD-9999 returns ORDER_NOT_FOUND with a next step
       get_order({"order_id":"ORD-9999"})
-      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_FOUND","retriable":false,"message":"No order found with ID ORD-9999.","suggested_action":"Ask the user to confirm the order ID, or call list_orders_by_customer with the customer's name to see their orders."}}
+      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_FOUND","message":"No order found with ID ORD-9999.","next_step":"Ask the user to confirm the order ID, or call list_orders_by_customer with the customer's name to see their orders.","retryable":false}}
 PASS  G04 malformed order ID '123' returns INVALID_ORDER_ID
       get_order({"order_id":"123"})
-      -> isError=true {"ok":false,"error":{"code":"INVALID_ORDER_ID","retriable":false,"message":"Order ID \"123\" is not valid.","suggested_action":"Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID."}}
-PASS  G05 missing order_id is rejected by schema validation before the handler runs
+      -> isError=true {"ok":false,"error":{"code":"INVALID_ORDER_ID","message":"Order ID \"123\" is not valid.","next_step":"Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID.","retryable":false}}
+PASS  G05 missing order_id returns structured INVALID_INPUT (not plain-text validation)
       get_order({})
-      -> isError=true Input validation error: Invalid arguments for tool get_order: order_id: Invalid input: expected string, received undefined
-PASS  G06 order_id of the wrong type (number 1001) is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for get_order: order_id: Invalid input: expected string, received undefined","next_step":"Call get_order again with order_id as a string in the form ORD-1234, for example ORD-1001.","retryable":false}}
+PASS  G06 order_id of the wrong type (number 1001) returns structured INVALID_INPUT
       get_order({"order_id":1001})
-      -> isError=true Input validation error: Invalid arguments for tool get_order: order_id: Invalid input: expected string, received number
-PASS  G07 unexpected extra field is rejected (strict input schema)
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for get_order: order_id: Invalid input: expected string, received number","next_step":"Call get_order again with order_id as a string in the form ORD-1234, for example ORD-1001.","retryable":false}}
+PASS  G07 unexpected extra field returns structured INVALID_INPUT (strict input schema)
       get_order({"order_id":"ORD-1001","debug":true})
-      -> isError=true Input validation error: Invalid arguments for tool get_order: Unrecognized key: "debug"
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for get_order: Unrecognized key: \"debug\"","next_step":"Call get_order again with order_id as a string in the form ORD-1234, for example ORD-1001.","retryable":false}}
 
 == 3. list_orders_by_customer ==
 PASS  L01 customer='Rahul' returns exactly Rahul's order ORD-1001
@@ -57,28 +58,28 @@ PASS  L05 a customer with no orders ('Virat') is a SUCCESS with an empty list, n
       -> isError=false {"ok":true,"customer":"Virat","orders":[],"count":0,"total_matching":0,"truncated":false}
 PASS  L06 whitespace-only customer ('   ') passes the length check but returns INVALID_CUSTOMER from the service
       list_orders_by_customer({"customer":"   "})
-      -> isError=true {"ok":false,"error":{"code":"INVALID_CUSTOMER","retriable":false,"message":"Customer name \"   \" is too short to search with.","suggested_action":"Ask the user for the customer's name (at least 2 characters) and call list_orders_by_customer again."}}
-PASS  L07 customer 'a' (shorter than 2 characters) is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_CUSTOMER","message":"Customer name \"   \" is too short to search with.","next_step":"Ask the user for the customer's name (at least 2 characters) and call list_orders_by_customer again.","retryable":false}}
+PASS  L07 customer 'a' (shorter than 2 characters) returns structured INVALID_INPUT
       list_orders_by_customer({"customer":"a"})
-      -> isError=true Input validation error: Invalid arguments for tool list_orders_by_customer: customer: Too small: expected string to have >=2 characters
-PASS  L08 missing customer is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: customer: Too small: expected string to have >=2 characters","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+PASS  L08 missing customer returns structured INVALID_INPUT
       list_orders_by_customer({})
-      -> isError=true Input validation error: Invalid arguments for tool list_orders_by_customer: customer: Invalid input: expected string, received undefined
-PASS  L09 customer of the wrong type (number 123) is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: customer: Invalid input: expected string, received undefined","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+PASS  L09 customer of the wrong type (number 123) returns structured INVALID_INPUT
       list_orders_by_customer({"customer":123})
-      -> isError=true Input validation error: Invalid arguments for tool list_orders_by_customer: customer: Invalid input: expected string, received number
-PASS  L10 limit=0 is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: customer: Invalid input: expected string, received number","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+PASS  L10 limit=0 returns structured INVALID_INPUT
       list_orders_by_customer({"customer":"Rahul","limit":0})
-      -> isError=true Input validation error: Invalid arguments for tool list_orders_by_customer: limit: Too small: expected number to be >=1
-PASS  L11 limit=51 is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: limit: Too small: expected number to be >=1","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+PASS  L11 limit=51 returns structured INVALID_INPUT
       list_orders_by_customer({"customer":"Rahul","limit":51})
-      -> isError=true Input validation error: Invalid arguments for tool list_orders_by_customer: limit: Too big: expected number to be <=50
-PASS  L12 non-integer (2.5) and wrong-type ('2') limits are rejected by schema validation
-      list_orders_by_customer({"customer":"Rahul","limit":"2"})
-      -> isError=true Input validation error: Invalid arguments for tool list_orders_by_customer: limit: Invalid input: expected number, received string
-PASS  L13 unknown extra field (status) is rejected (strict input schema)
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: limit: Too big: expected number to be <=50","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+PASS  L12 non-integer (2.5) and wrong-type ('2') limits return structured INVALID_INPUT
+      non-integer limit -> {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: limit: Invalid input: expected int, received number","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+      wrong-type limit -> {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: limit: Invalid input: expected number, received string","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
+PASS  L13 unknown extra field (status) returns structured INVALID_INPUT (strict input schema)
       list_orders_by_customer({"customer":"Rahul","status":"pending"})
-      -> isError=true Input validation error: Invalid arguments for tool list_orders_by_customer: Unrecognized key: "status"
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for list_orders_by_customer: Unrecognized key: \"status\"","next_step":"Call list_orders_by_customer again with customer (a string of at least 2 characters) and an optional whole-number limit from 1 to 50.","retryable":false}}
 
 == 4. cancel_order ==
 PASS  K01 pending order ORD-1002 can be cancelled (pending -> cancelled)
@@ -92,37 +93,52 @@ PASS  K03 list_orders_by_customer 'Amit' shows ORD-1002 as cancelled
       -> isError=false {"ok":true,"customer":"Amit","orders":[{"order_id":"ORD-1002","customer":"Amit","product":"Mobile","quantity":1,"status":"cancelled","total":18000}],"count":1,"total_matching":1,"truncated":false}
 PASS  K04 cancelling ORD-1002 again returns ORDER_NOT_CANCELLABLE (already cancelled)
       cancel_order({"order_id":"ORD-1002"})
-      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","retriable":false,"message":"Order ORD-1002 is already cancelled. No change was made.","suggested_action":"Do not retry; tell the user the order is already cancelled.","current_status":"cancelled","cancellable_statuses":["pending","processing"]}}
+      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1002 is already cancelled. No change was made.","next_step":"Do not retry; tell the user the order is already cancelled.","retryable":false,"current_status":"cancelled","cancellable_statuses":["pending","processing"]}}
 PASS  K05 processing order ORD-1004 can be cancelled (processing -> cancelled)
       cancel_order({"order_id":"ORD-1004"})
       -> isError=false {"ok":true,"order_id":"ORD-1004","previous_status":"processing","new_status":"cancelled","order":{"order_id":"ORD-1004","customer":"Neha","product":"Monitor","quantity":1,"status":"cancelled","total":12000}}
 PASS  K06 shipped order ORD-1001 cannot be cancelled
       cancel_order({"order_id":"ORD-1001"})
-      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","retriable":false,"message":"Order ORD-1001 is shipped and can no longer be cancelled. No change was made.","suggested_action":"Do not retry this cancellation. Tell the user the order is already shipped and only pending or processing orders can be cancelled.","current_status":"shipped","cancellable_statuses":["pending","processing"]}}
+      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1001 is shipped and can no longer be cancelled. No change was made.","next_step":"Do not retry this cancellation. Tell the user the order is already shipped and only pending or processing orders can be cancelled.","retryable":false,"current_status":"shipped","cancellable_statuses":["pending","processing"]}}
 PASS  K07 rejected cancellation leaves ORD-1001 unchanged (still shipped)
       get_order({"order_id":"ORD-1001"})
       -> isError=false {"ok":true,"order":{"order_id":"ORD-1001","customer":"Rahul","product":"Laptop","quantity":1,"status":"shipped","total":55000}}
 PASS  K08 delivered order ORD-1003 cannot be cancelled
       cancel_order({"order_id":"ORD-1003"})
-      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","retriable":false,"message":"Order ORD-1003 is delivered and can no longer be cancelled. No change was made.","suggested_action":"Do not retry this cancellation. Tell the user the order is already delivered and only pending or processing orders can be cancelled.","current_status":"delivered","cancellable_statuses":["pending","processing"]}}
+      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1003 is delivered and can no longer be cancelled. No change was made.","next_step":"Do not retry this cancellation. Tell the user the order is already delivered and only pending or processing orders can be cancelled.","retryable":false,"current_status":"delivered","cancellable_statuses":["pending","processing"]}}
 PASS  K09 lowercase and surrounding spaces are accepted by cancel_order (' ord-1005 ')
       cancel_order({"order_id":" ord-1005 "})
       -> isError=false {"ok":true,"order_id":"ORD-1005","previous_status":"pending","new_status":"cancelled","order":{"order_id":"ORD-1005","customer":"Raj","product":"Keyboard","quantity":1,"status":"cancelled","total":2500}}
 PASS  K10 unknown order ORD-9999 returns ORDER_NOT_FOUND
       cancel_order({"order_id":"ORD-9999"})
-      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_FOUND","retriable":false,"message":"No order found with ID ORD-9999.","suggested_action":"Ask the user to confirm the order ID, or call list_orders_by_customer with the customer's name to see their orders."}}
+      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_FOUND","message":"No order found with ID ORD-9999.","next_step":"Ask the user to confirm the order ID, or call list_orders_by_customer with the customer's name to see their orders.","retryable":false}}
 PASS  K11 malformed order ID '123' returns INVALID_ORDER_ID
       cancel_order({"order_id":"123"})
-      -> isError=true {"ok":false,"error":{"code":"INVALID_ORDER_ID","retriable":false,"message":"Order ID \"123\" is not valid.","suggested_action":"Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID."}}
-PASS  K12 missing order_id is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_ORDER_ID","message":"Order ID \"123\" is not valid.","next_step":"Use an order ID in the form ORD-1234, for example ORD-1001. Call list_orders_by_customer if you do not know the order ID.","retryable":false}}
+PASS  K12 missing order_id returns structured INVALID_INPUT
       cancel_order({})
-      -> isError=true Input validation error: Invalid arguments for tool cancel_order: order_id: Invalid input: expected string, received undefined
-PASS  K13 order_id of the wrong type (number 1006) is rejected by schema validation
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for cancel_order: order_id: Invalid input: expected string, received undefined","next_step":"Call cancel_order again with order_id as a string in the form ORD-1234 (for example ORD-1002) and an optional idempotency_key string of 1-200 characters.","retryable":false}}
+PASS  K13 order_id of the wrong type (number 1006) returns structured INVALID_INPUT
       cancel_order({"order_id":1006})
-      -> isError=true Input validation error: Invalid arguments for tool cancel_order: order_id: Invalid input: expected string, received number
-PASS  K14 an unexpected field (the old new_status parameter) is rejected (strict input schema)
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for cancel_order: order_id: Invalid input: expected string, received number","next_step":"Call cancel_order again with order_id as a string in the form ORD-1234 (for example ORD-1002) and an optional idempotency_key string of 1-200 characters.","retryable":false}}
+PASS  K14 an unexpected field (the old new_status parameter) returns structured INVALID_INPUT (strict input schema)
       cancel_order({"order_id":"ORD-1006","new_status":"cancelled"})
-      -> isError=true Input validation error: Invalid arguments for tool cancel_order: Unrecognized key: "new_status"
+      -> isError=true {"ok":false,"error":{"code":"INVALID_INPUT","message":"Invalid arguments for cancel_order: Unrecognized key: \"new_status\"","next_step":"Call cancel_order again with order_id as a string in the form ORD-1234 (for example ORD-1002) and an optional idempotency_key string of 1-200 characters.","retryable":false}}
+PASS  K15 cancel_order with idempotency_key cancels ORD-1007 once (pending -> cancelled)
+      cancel_order({"order_id":"ORD-1007","idempotency_key":"smoke-cancel-1007"})
+      -> isError=false {"ok":true,"order_id":"ORD-1007","previous_status":"pending","new_status":"cancelled","order":{"order_id":"ORD-1007","customer":"Vikram","product":"Printer","quantity":1,"status":"cancelled","total":9500}}
+PASS  K16 repeating cancel_order with the same key replays the original result (idempotent_replay: true)
+      get_order({"order_id":"ORD-1007"})
+      -> isError=false {"ok":true,"order":{"order_id":"ORD-1007","customer":"Vikram","product":"Printer","quantity":1,"status":"cancelled","total":9500}}
+PASS  K17 reusing the same idempotency_key for a different order returns IDEMPOTENCY_KEY_CONFLICT
+      get_order({"order_id":"ORD-1006"})
+      -> isError=false {"ok":true,"order":{"order_id":"ORD-1006","customer":"Sneha","product":"Tablet","quantity":1,"status":"shipped","total":32000}}
+PASS  K18 whitespace-only idempotency_key returns structured INVALID_INPUT and changes nothing
+      get_order({"order_id":"ORD-1006"})
+      -> isError=false {"ok":true,"order":{"order_id":"ORD-1006","customer":"Sneha","product":"Tablet","quantity":1,"status":"shipped","total":32000}}
+PASS  K19 a new idempotency_key for an already cancelled order returns ORDER_NOT_CANCELLABLE
+      cancel_order({"order_id":"ORD-1007","idempotency_key":"smoke-cancel-1007-other"})
+      -> isError=true {"ok":false,"error":{"code":"ORDER_NOT_CANCELLABLE","message":"Order ORD-1007 is already cancelled. No change was made.","next_step":"Do not retry; tell the user the order is already cancelled.","retryable":false,"current_status":"cancelled","cancellable_statuses":["pending","processing"]}}
 
 == 5. Unknown tool ==
 PASS  X01 calling a tool that does not exist fails gracefully (no crash, no invented tool)
@@ -132,10 +148,10 @@ PASS  X01 calling a tool that does not exist fails gracefully (no crash, no inve
 == 6. Service layer (called directly, bypassing the MCP schema) ==
 PASS  S01 listOrdersByCustomer({customer:'a'}) returns INVALID_CUSTOMER
       listOrdersByCustomer({customer:"a"})
-      -> {"ok":false,"error":{"code":"INVALID_CUSTOMER","retriable":false,"message":"Customer name \"a\" is too short to search with.","suggested_action":"Ask the user for the customer's name (at least 2 characters) and call list_orders_by_customer again."}}
+      -> {"ok":false,"error":{"code":"INVALID_CUSTOMER","message":"Customer name \"a\" is too short to search with.","next_step":"Ask the user for the customer's name (at least 2 characters) and call list_orders_by_customer again.","retryable":false}}
 PASS  S02 listOrdersByCustomer({customer:'Rahul', limit:0}) returns INVALID_LIMIT
       listOrdersByCustomer({customer:"Rahul",limit:0})
-      -> {"ok":false,"error":{"code":"INVALID_LIMIT","retriable":false,"message":"limit must be a whole number between 1 and 50; received 0.","suggested_action":"Call list_orders_by_customer again with limit between 1 and 50 (default 10)."}}
+      -> {"ok":false,"error":{"code":"INVALID_LIMIT","message":"limit must be a whole number between 1 and 50; received 0.","next_step":"Call list_orders_by_customer again with limit between 1 and 50 (default 10).","retryable":false}}
 PASS  S03 a customer with no orders is a SUCCESS with an empty list (empty store)
       listOrdersByCustomer({customer:"Rahul"}) with an empty store
       -> {"ok":true,"customer":"Rahul","orders":[],"count":0,"total_matching":0,"truncated":false}
@@ -144,104 +160,4 @@ PASS  S04 results are copies: mutating a cancelled order's result does not chang
 PASS  S05 getOrder returns a copy: mutating the result does not change the stored order
       getOrder('ORD-1001') twice, mutating the first copy -> stored status stays 'shipped'
 
-RESULT 42/42 checks passed, 0 failed
-
-======================================================================
-MCP Inspector CLI checks (npx @modelcontextprotocol/inspector 2.20.0)
-Run from the project root on 2026-12-22. Each call starts a fresh server, so the
-in-memory data is reset between calls. The web UI uses the same code path:
-  npx @modelcontextprotocol/inspector npx tsx src/index.ts
-======================================================================
-
-tools/list -> 3 tools: get_order, list_orders_by_customer, cancel_order
-
-tools/call get_order {order_id: ORD-1001} ->
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\"ok\":true,\"order\":{\"order_id\":\"ORD-1001\",\"customer\":\"Rahul\",\"product\":\"Laptop\",\"quantity\":1,\"status\":\"shipped\",\"total\":55000}}"
-    }
-  ],
-  "isError": false
-}
-
-tools/call list_orders_by_customer {customer: Rahul} ->
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\"ok\":true,\"customer\":\"Rahul\",\"orders\":[{\"order_id\":\"ORD-1001\",\"customer\":\"Rahul\",\"product\":\"Laptop\",\"quantity\":1,\"status\":\"shipped\",\"total\":55000}],\"count\":1,\"total_matching\":1,\"truncated\":false}"
-    }
-  ],
-  "isError": false
-}
-
-tools/call list_orders_by_customer {customer: Ra, limit: 2} ->
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\"ok\":true,\"customer\":\"Ra\",\"orders\":[{\"order_id\":\"ORD-1001\",\"customer\":\"Rahul\",\"product\":\"Laptop\",\"quantity\":1,\"status\":\"shipped\",\"total\":55000},{\"order_id\":\"ORD-1005\",\"customer\":\"Raj\",\"product\":\"Keyboard\",\"quantity\":1,\"status\":\"pending\",\"total\":2500}],\"count\":2,\"total_matching\":3,\"truncated\":true}"
-    }
-  ],
-  "isError": false
-}
-
-tools/call cancel_order {order_id: ORD-1002} ->
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\"ok\":true,\"order_id\":\"ORD-1002\",\"previous_status\":\"pending\",\"new_status\":\"cancelled\",\"order\":{\"order_id\":\"ORD-1002\",\"customer\":\"Amit\",\"product\":\"Mobile\",\"quantity\":1,\"status\":\"cancelled\",\"total\":18000}}"
-    }
-  ],
-  "isError": false
-}
-
-tools/call cancel_order {order_id: ORD-1001} (shipped, must be refused) ->
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\"ok\":false,\"error\":{\"code\":\"ORDER_NOT_CANCELLABLE\",\"retriable\":false,\"message\":\"Order ORD-1001 is shipped and can no longer be cancelled. No change was made.\",\"suggested_action\":\"Do not retry this cancellation. Tell the user the order is already shipped and only pending or processing orders can be cancelled.\",\"current_status\":\"shipped\",\"cancellable_statuses\":[\"pending\",\"processing\"]}}"
-    }
-  ],
-  "isError": true
-}
-
-======================================================================
-Streamable HTTP + ngrok tunnel checks (22 Dec 2026)
-Local:  npm run start:http                        -> http://127.0.0.1:3000/mcp
-Tunnel: ngrok http 3000 (agent 3.39.17)          -> https://6282-27-56-152-174.ngrok-free.app
-Server: $env:TUNNEL_HOST=6282-27-56-152-174.ngrok-free.app; npm run start:http
-======================================================================
-
-1. Local + public host guard (server started WITHOUT TUNNEL_HOST)
-   POST https://6282-27-56-152-174.ngrok-free.app/mcp -> HTTP 403
-   {"jsonrpc":"2.0","error":{"code":-32000,"message":"Invalid Host: 6282-27-56-152-174.ngrok-free.app"},"id":null}
-
-2. Optional static bearer token (local, MCP_AUTH_TOKEN=test-token-123)
-   no Authorization header        -> HTTP 401, WWW-Authenticate: Bearer realm="order-management-mcp"
-   Authorization: Bearer wrong     -> HTTP 401
-   Authorization: Bearer <token>   -> HTTP 200, tools/list includes get_order
-
-3. Public URL verified with MCP Inspector CLI (server started WITH TUNNEL_HOST, no token)
-   npx @modelcontextprotocol/inspector --cli https://6282-27-56-152-174.ngrok-free.app/mcp --transport http --method tools/list
-   -> 3 tools: get_order, list_orders_by_customer, cancel_order
-
-   tools/call get_order {order_id: 'ORD-1001'} ->
-{
-  "content": [
-    {
-      "type": "text",
-      "text": "{\"ok\":true,\"order\":{\"order_id\":\"ORD-1001\",\"customer\":\"Rahul\",\"product\":\"Laptop\",\"quantity\":1,\"status\":\"shipped\",\"total\":55000}}"
-    }
-  ],
-  "isError": false
-}
-
-   tools/call cancel_order {order_id: ORD-1002} -> isError: false, previous_status pending, new_status cancelled
-   tools/call cancel_order {order_id: ORD-1001} -> isError: true, ORDER_NOT_CANCELLABLE (shipped)
-
-   (each Inspector CLI call is its own process/HTTP conversation; cancel ORD-1002 then ORD-1001 was verified in one server run)
+RESULT 47/47 checks passed, 0 failed

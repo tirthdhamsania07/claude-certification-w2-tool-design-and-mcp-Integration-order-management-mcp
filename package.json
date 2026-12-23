@@ -1,9 +1,10 @@
 {
   "name": "order-management-mcp",
-  "version": "1.0.0",
-  "description": "A small MCP server that exposes three order-management tools to AI clients.",
+  "version": "1.1.0",
+  "description": "A small MCP server that exposes three order-management tools to AI clients, with structured errors and idempotent cancellation.",
   "scripts": {
     "test": "tsx tests/smoke.ts",
+    "test:misuse": "tsx tests/misuse.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "start:http": "tsx src/http.ts"

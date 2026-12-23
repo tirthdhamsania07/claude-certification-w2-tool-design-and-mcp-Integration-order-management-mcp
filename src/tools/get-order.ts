@@ -17,7 +17,7 @@ export const GET_ORDER_DESCRIPTION = [
   "Do not use this to find a customer's orders (use list_orders_by_customer) and do not use it to cancel an order (use cancel_order).",
   "Input: order_id, a string in the form ORD-1234 (for example ORD-1002); case and surrounding spaces are ignored.",
   "Returns on success: { ok: true, order: { order_id, customer, product, quantity, status, total } }.",
-  "Returns on failure (isError: true): { ok: false, error: { code, retriable, message, suggested_action } } where code is INVALID_ORDER_ID or ORDER_NOT_FOUND.",
+  "Returns on failure (isError: true): { ok: false, error: { code, message, next_step, retryable } } where code is INVALID_ORDER_ID or ORDER_NOT_FOUND; a missing order_id, a wrong type or an unknown extra field is rejected with code INVALID_INPUT.",
 ].join(" ");
 
 export function registerGetOrderTool(server: McpServer): void {

@@ -4,6 +4,7 @@
  * No MCP code lives here. This file only answers:
  *   1. What does an order look like?
  *   2. Which statuses exist and which of them can still be cancelled?
+ *   3. What does a tool error look like?
  */
 
 export const ORDER_STATUSES = [
@@ -60,21 +61,34 @@ export const LIMIT_DEFAULT = 10;
 /** Minimum number of non-whitespace characters in a customer search. */
 export const CUSTOMER_MIN_LENGTH = 2;
 
+/** Bounds for cancel_order.idempotency_key (after trimming). */
+export const IDEMPOTENCY_KEY_MAX_LENGTH = 200;
+
 /** Machine-readable error codes returned in { ok: false, error: { code, ... } }. */
 export type ErrorCode =
+  | "INVALID_INPUT"
   | "INVALID_ORDER_ID"
   | "ORDER_NOT_FOUND"
   | "INVALID_CUSTOMER"
   | "INVALID_LIMIT"
   | "ORDER_NOT_CANCELLABLE"
+  | "IDEMPOTENCY_KEY_CONFLICT"
   | "INTERNAL_ERROR";
 
+/**
+ * Every tool failure uses this one shape, whether the failure came from schema
+ * validation, a business rule or an unexpected exception:
+ *
+ *   code        machine-readable identifier
+ *   message     what went wrong, safe to show to the user
+ *   next_step   what the model should do now
+ *   retryable   true only when retrying the same call could reasonably succeed
+ */
 export interface ToolError {
   code: ErrorCode;
-  /** true only when retrying the same call could reasonably succeed. */
-  retriable: boolean;
   message: string;
-  suggested_action: string;
+  next_step: string;
+  retryable: boolean;
   /** Present on ORDER_NOT_CANCELLABLE: the order's current status. */
   current_status?: OrderStatus;
   /** Present on ORDER_NOT_CANCELLABLE: the statuses an order can be cancelled from. */
